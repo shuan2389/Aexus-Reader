@@ -220,6 +220,24 @@ workflows:
               f.write(s)
           print("lib.rs patched for iOS menu shims")
           PYEOF
+      - name: Patch iOS window shims
+        script: |
+          set -e
+          python3 - <<'PYEOF'
+          import sys
+          p = 'src-tauri/src/open_file.rs'
+          s = open(p, encoding='utf-8').read()
+          old = '        let _ = window.unminimize();'
+          new = '        #[cfg(not(any(target_os = "ios", target_os = "android")))]' + chr(10) + '        let _ = window.unminimize();'
+          if new not in s:
+              if s.count(old) != 1:
+                  sys.exit('open_file.rs: unminimize anchor not found')
+              s = s.replace(old, new, 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('open_file.rs: unminimize gated for iOS')
+          else:
+              print('already patched')
+          PYEOF
       - name: Build PDFium framework
         script: |
           set -e

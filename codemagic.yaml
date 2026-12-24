@@ -67,6 +67,35 @@ workflows:
           print("patched pdf_engine.rs")
           PY
 
+      - name: Patch iOS unix shims
+        script: |
+          set -e
+          F=crates/aexus-core/src/backup/package/publication/system.rs
+          if grep -q 'target_os = "ios"' "$F"; then
+            echo "already patched"
+            exit 0
+          fi
+          cat >> "$F" <<'RS'
+
+          #[cfg(target_os = "ios")]
+          pub(super) fn try_exchange(_src: &Path, _dest: &Path) -> Result<bool> {
+              // iOS 既没有 renameat2 也没有 renamex_np 的原子交换，交给双 move 回退路径
+              Ok(false)
+          }
+
+          #[cfg(target_os = "ios")]
+          pub(super) fn move_new(src: &Path, dest: &Path) -> Result<()> {
+              match fs::symlink_metadata(dest) {
+                  Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination already exists").into()),
+                  Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                      fs::rename(src, dest)?;
+                      Ok(())
+                  }
+                  Err(e) => Err(e.into()),
+              }
+          }
+          RS
+
       - name: Build PDFium framework
         script: |
           set -e

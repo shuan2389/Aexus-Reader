@@ -96,6 +96,40 @@ workflows:
           }
           RS
 
+      - name: Patch iOS research shims
+        script: |
+          set -e
+          F=src-tauri/src/research.rs
+          if grep -q 'target_os = "ios"' "$F"; then
+            echo "already patched"
+            exit 0
+          fi
+          cat >> "$F" <<'RS'
+
+          #[cfg(target_os = "ios")]
+          mod platform {
+              use super::{Bytes, WebState};
+              use anyhow::Result;
+              use serde_json::{json, Value};
+              use std::cell::RefCell;
+              use std::rc::Rc;
+              use wry::WebView;
+
+              pub(super) fn watch_failures(_view: &WebView, _state: Rc<RefCell<WebState>>) -> Result<()> { Ok(()) }
+              pub(super) fn status(_view: &WebView, _state: &mut WebState) -> Result<()> { Ok(()) }
+              pub(super) fn stop(_view: &WebView) -> Result<()> { Ok(()) }
+              pub(super) fn pdf(_view: &WebView, _tx: Bytes) -> Result<()> {
+                  Err(anyhow::anyhow!("iOS 不支持网页另存为 PDF"))
+              }
+              pub(super) fn capture(_native: tauri::webview::PlatformWebview, _width_points: Option<f64>, _tx: Bytes) -> Result<()> {
+                  Err(anyhow::anyhow!("iOS 不支持原生窗口截图"))
+              }
+              pub(super) fn dictionary(term: &str) -> Value {
+                  json!({ "term": term, "definitions": [] })
+              }
+          }
+          RS
+
       - name: Build PDFium framework
         script: |
           set -e

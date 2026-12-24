@@ -143,47 +143,33 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      - name: Build app (unsigned)
+      - name: Build IPA (Tauri CLI, unsigned)
         run: |
           set -euo pipefail
-          cd src-tauri/gen/apple
-          if ls -d *.xcworkspace >/dev/null 2>&1; then
-            CONTAINER="-workspace $(ls -d *.xcworkspace | head -1)"
-          else
-            CONTAINER="-project $(ls -d *.xcodeproj | head -1)"
-          fi
-          SCHEME=$(xcodebuild $CONTAINER -list | awk '/Schemes:/{found=1;next} found && NF {print $1; exit}')
-          echo "container: $CONTAINER"; echo "scheme: $SCHEME"
-          xcodebuild $CONTAINER \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
+          npx tauri ios build --no-sign --ci
+          IPA=$(find src-tauri/gen/apple -name "*.ipa" | head -1)
+          echo "IPA=$IPA"
+          test -n "$IPA"
+          echo "IPA_PATH=$IPA" >> "$GITHUB_ENV"
 
-      - name: Embed PDFium, sign ad-hoc, package IPA
+      - name: Embed PDFium, sign ad-hoc, repackage
         run: |
           set -euo pipefail
-          APP=$(find src-tauri/gen/apple/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          rm -rf build/repack && mkdir -p build/repack
+          unzip -q "$IPA_PATH" -d build/repack
+          APP=$(find build/repack/Payload -maxdepth 1 -name "*.app" | head -1)
           echo "APP=$APP"
           test -n "$APP"
           mkdir -p "$APP/Frameworks"
           cp -R build/pdfium/pdfium.framework "$APP/Frameworks/"
           codesign --force --sign - --timestamp=none "$APP/Frameworks/pdfium.framework"
           codesign --force --sign - --timestamp=none "$APP"
-          rm -rf build/ipa
-          mkdir -p build/ipa/Payload
-          cp -R "$APP" build/ipa/Payload/
-          cd build/ipa
-          zip -qry AexusReader-unsigned.ipa Payload
-          ls -lh AexusReader-unsigned.ipa
+          cd build/repack
+          zip -qry ../AexusReader-unsigned.ipa Payload
+          ls -lh ../AexusReader-unsigned.ipa
 
       - uses: actions/upload-artifact@v4
         with:
           name: AexusReader-unsigned-ipa
-          path: build/ipa/AexusReader-unsigned.ipa
+          path: build/AexusReader-unsigned.ipa
           if-no-files-found: error

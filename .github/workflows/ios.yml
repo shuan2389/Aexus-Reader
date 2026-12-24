@@ -1,0 +1,189 @@
+name: iOS Unsigned IPA
+
+# 单文件版 workflow：自己在 CI 里完成源码适配、PDFium 准备、编译、ad-hoc 签名、打包 IPA。
+# 用法：fork 仓库 -> 在默认分支 Add file -> Create new file -> 路径填 .github/workflows/ios.yml
+#      -> 粘贴本文件 -> Commit -> Actions 里跑 "iOS Unsigned IPA" -> 下载 artifact
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+env:
+  PDFIUM_REVISION: "7543"
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Patch PDFium loader for iOS
+        run: |
+          python3 - crates/aexus-core/src/pdf_engine.rs <<'PY'
+          import sys
+          path = sys.argv[1]
+          src = open(path, encoding='utf-8').read()
+          if 'target_os = "ios"' in src:
+              print('already patched, skip')
+              sys.exit(0)
+          old_lib = ('    let lib_name = if cfg!(target_os = "macos") {\n'
+                     '        "libpdfium.dylib"\n'
+                     '    } else if cfg!(target_os = "windows") {\n'
+                     '        "pdfium.dll"\n'
+                     '    } else {\n'
+                     '        "libpdfium.so"\n'
+                     '    };')
+          new_lib = ('    let lib_name = if cfg!(target_os = "ios") {\n'
+                     '        "pdfium"\n'
+                     '    } else if cfg!(target_os = "macos") {\n'
+                     '        "libpdfium.dylib"\n'
+                     '    } else if cfg!(target_os = "windows") {\n'
+                     '        "pdfium.dll"\n'
+                     '    } else {\n'
+                     '        "libpdfium.so"\n'
+                     '    };')
+          old_cand = ('            candidates.push(dir.join("../Resources/pdfium").join(lib_name));\n'
+                      '        }\n'
+                      '    }')
+          new_cand = ('            candidates.push(dir.join("../Resources/pdfium").join(lib_name));\n'
+                      '            candidates.push(dir.join("Frameworks").join("pdfium.framework").join("pdfium"));\n'
+                      '            candidates.push(dir.join("Frameworks").join("pdfium.framework").join(lib_name));\n'
+                      '        }\n'
+                      '    }')
+          changed = False
+          if old_lib in src:
+              src = src.replace(old_lib, new_lib, 1)
+              changed = True
+          if old_cand in src:
+              src = src.replace(old_cand, new_cand, 1)
+              changed = True
+          if not changed:
+              sys.exit('anchor not found: upstream changed resolve_pdfium_library_path()')
+          open(path, 'w', encoding='utf-8').write(src)
+          print('patched pdf_engine.rs')
+          PY
+          grep -n 'target_os = "ios"\|pdfium.framework' crates/aexus-core/src/pdf_engine.rs
+
+      - name: Build PDFium framework for iOS
+        run: |
+          set -euo pipefail
+          mkdir -p build/pdfium
+          cd build/pdfium
+          curl -fL --retry 3 --connect-timeout 15 \
+            -o pdfium.tgz "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/${PDFIUM_REVISION}/pdfium-ios-device-arm64.tgz"
+          tar -xzf pdfium.tgz lib/libpdfium.dylib
+          mkdir -p pdfium.framework
+          cp lib/libpdfium.dylib pdfium.framework/pdfium
+          cat > pdfium.framework/Info.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>pdfium</string>
+            <key>CFBundleIdentifier</key><string>com.bblanchon.pdfium</string>
+            <key>CFBundleName</key><string>pdfium</string>
+            <key>CFBundlePackageType</key><string>FMWK</string>
+            <key>CFBundleShortVersionString</key><string>144.0.${PDFIUM_REVISION}</string>
+            <key>CFBundleVersion</key><string>${PDFIUM_REVISION}</string>
+            <key>MinimumOSVersion</key><string>15.0</string>
+          </dict>
+          </plist>
+          PLIST
+          python3 - pdfium.framework/pdfium <<'PY'
+          import struct, sys
+          path = sys.argv[1]
+          data = bytearray(open(path, 'rb').read())
+          assert struct.unpack('<I', data[:4])[0] == 0xfeedfacf, 'not a 64-bit mach-o'
+          count = struct.unpack('<I', data[16:20])[0]
+          offset, target = 32, 0x000F0000
+          for _ in range(count):
+              cmd, size = struct.unpack('<II', data[offset:offset + 8])
+              if cmd == 0x32:
+                  _, minos, sdk, _ = struct.unpack('<IIII', data[offset + 8:offset + 24])
+                  print('LC_BUILD_VERSION minos=%#x sdk=%#x' % (minos, sdk))
+                  if minos > target:
+                      data[offset + 12:offset + 16] = struct.pack('<I', target)
+                      print('rewrote minos -> 15.0')
+                  break
+              offset += size
+          open(path, 'wb').write(data)
+          PY
+          file pdfium.framework/pdfium
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+
+      - name: Init iOS project
+        run: |
+          if [ -d src-tauri/gen/apple ]; then
+            echo "gen/apple already exists"
+          else
+            CI=true npx tauri ios init
+          fi
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Build app (unsigned)
+        run: |
+          set -euo pipefail
+          cd src-tauri/gen/apple
+          if ls -d *.xcworkspace >/dev/null 2>&1; then
+            CONTAINER="-workspace $(ls -d *.xcworkspace | head -1)"
+          else
+            CONTAINER="-project $(ls -d *.xcodeproj | head -1)"
+          fi
+          SCHEME=$(xcodebuild $CONTAINER -list | awk '/Schemes:/{found=1;next} found && NF {print $1; exit}')
+          echo "container: $CONTAINER"; echo "scheme: $SCHEME"
+          xcodebuild $CONTAINER \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Embed PDFium, sign ad-hoc, package IPA
+        run: |
+          set -euo pipefail
+          APP=$(find src-tauri/gen/apple/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          mkdir -p "$APP/Frameworks"
+          cp -R build/pdfium/pdfium.framework "$APP/Frameworks/"
+          codesign --force --sign - --timestamp=none "$APP/Frameworks/pdfium.framework"
+          codesign --force --sign - --timestamp=none "$APP"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          zip -qry AexusReader-unsigned.ipa Payload
+          ls -lh AexusReader-unsigned.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AexusReader-unsigned-ipa
+          path: build/ipa/AexusReader-unsigned.ipa
+          if-no-files-found: error

@@ -238,6 +238,41 @@ workflows:
           else:
               print('already patched')
           PYEOF
+      - name: Patch iOS bundle settings
+        script: |
+          set -e
+          python3 - <<'PYEOF'
+          import json, sys
+
+          # 1) Cargo.toml: Tauri iOS 需要 staticlib 产物（Xcode 链接 libaexus_reader_desktop_lib.a）
+          p = 'src-tauri/Cargo.toml'
+          s = open(p, encoding='utf-8').read()
+          if 'crate-type' not in s:
+              old = '[lib]\nname = "aexus_reader_desktop_lib"\n'
+              if old not in s:
+                  sys.exit('Cargo.toml: [lib] block not found')
+              s = s.replace(old, old + 'crate-type = ["staticlib", "rlib"]\n', 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('Cargo.toml: crate-type -> staticlib + rlib')
+          else:
+              print('Cargo.toml: already has crate-type')
+
+          # 2) tauri.conf.json: 显式声明 iOS 最低系统版本，避免默认值高于 iPadOS 16.4.1
+          cp = 'src-tauri/tauri.conf.json'
+          try:
+              d = json.load(open(cp, encoding='utf-8'))
+          except Exception as e:
+              print('tauri.conf.json: skip (not plain JSON): %s' % e)
+              sys.exit(0)
+          b = d.setdefault('bundle', {})
+          ios = b.setdefault('iOS', {})
+          if ios.get('minimumSystemVersion') != '15.0':
+              ios['minimumSystemVersion'] = '15.0'
+              json.dump(d, open(cp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+              print('tauri.conf.json: bundle.iOS.minimumSystemVersion = 15.0')
+          else:
+              print('tauri.conf.json: already 15.0')
+          PYEOF
       - name: Build PDFium framework
         script: |
           set -e

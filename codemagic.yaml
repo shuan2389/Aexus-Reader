@@ -130,6 +130,96 @@ workflows:
           }
           RS
 
+      - name: Patch iOS menu shims
+        script: |
+          set -e
+          if grep -q 'menu_context_ios' src-tauri/src/lib.rs; then echo "already patched"; exit 0; fi
+          python3 - <<'PYEOF'
+          import base64
+          import os
+          import sys
+
+          ROOT = os.getcwd()
+          FILES = {
+              "src-tauri/src/menu_context_ios.rs": base64.b64decode(
+                  "Ly8hIGlPUyDmsqHmnInljp/nlJ/oj5zljZXmoI/vvIzov5nph4zlj6rkv53nlZnnirbmgIHljaDkvY3vvIzorqnmoYzpnaLnq6/lhbHnlKjnmoTku6PnoIHot6/lvoTkv53mjIHnvJbor5HjgIIKLy8hIOahjOmdouWunueOsOingSBtZW51X2NvbnRleHQucnPvvIjku4XlnKjpnZ4gaU9TIOebruagh+e8luivke+8ieOAggoKI1tkZXJpdmUoRGVmYXVsdCldCnB1YiBzdHJ1Y3QgTWVudUNvbnRleHQ7CgppbXBsIE1lbnVDb250ZXh0IHsKICAgIHB1YihjcmF0ZSkgZm4gaXNfd29ya2Jvb2soJnNlbGYpIC0+IGJvb2wgewogICAgICAgIGZhbHNlCiAgICB9Cn0KCiNbdGF1cmk6OmNvbW1hbmRdCnB1YiBmbiBzZXRfbWVudV9jb250ZXh0PFI6IHRhdXJpOjpSdW50aW1lPigKICAgIF9hcHA6IHRhdXJpOjpBcHBIYW5kbGU8Uj4sCikgLT4gUmVzdWx0PCgpLCBTdHJpbmc+IHsKICAgIE9rKCgpKQp9"
+              ).decode("utf-8"),
+              "src-tauri/src/native_menu_ios.rs": base64.b64decode(
+                  "Ly8hIGlPUyDmsqHmnInljp/nlJ/oj5zljZXmoI/vvIzlronoo4Xoj5zljZXmmK/nqbrmk43kvZzjgIIKLy8hIOahjOmdouWunueOsOingSBuYXRpdmVfbWVudS5yc++8iOS7heWcqOmdniBpT1Mg55uu5qCH57yW6K+R77yJ44CCCgpwdWIoY3JhdGUpIGZuIGluc3RhbGxfbmF0aXZlX21lbnU8UjogdGF1cmk6OlJ1bnRpbWU+KAogICAgX2FwcDogJnRhdXJpOjpBcHBIYW5kbGU8Uj4sCiAgICBfbGFuZ3VhZ2U6ICZzdHIsCikgLT4gdGF1cmk6OlJlc3VsdDwoKT4gewogICAgT2soKCkpCn0="
+              ).decode("utf-8"),
+              "src-tauri/src/native_context_menu_ios.rs": base64.b64decode(
+                  "Ly8hIGlPUyDkuI3mlK/mjIHljp/nlJ/lj7PplK7oj5zljZXvvIh0YXVyaTo6bWVudSDlnKjnp7vliqjnq6/kuI3lrZjlnKjvvInvvIzov5nph4zov5Tlm57nqbrnu5PmnpzjgIIKLy8hIOahjOmdouWunueOsOingSBuYXRpdmVfY29udGV4dF9tZW51LnJz77yI5LuF5Zyo6Z2eIGlPUyDnm67moIfnvJbor5HvvInjgIIKCnVzZSBzZXJkZV9qc29uOjpWYWx1ZTsKdXNlIHRhdXJpOjpTdGF0ZTsKCiNbZGVyaXZlKERlZmF1bHQpXQpwdWIgc3RydWN0IE5hdGl2ZUNvbnRleHRNZW51U3RhdGU7CgppbXBsIE5hdGl2ZUNvbnRleHRNZW51U3RhdGUgewogICAgcHViIGZuIHRyeV9oYW5kbGVfbWVudV9ldmVudCgmc2VsZiwgX3Jhd19pZDogJnN0cikgLT4gYm9vbCB7CiAgICAgICAgZmFsc2UKICAgIH0KfQoKI1t0YXVyaTo6Y29tbWFuZF0KcHViIGFzeW5jIGZuIHBvcHVwX25hdGl2ZV9jb250ZXh0X21lbnU8UjogdGF1cmk6OlJ1bnRpbWU+KAogICAgX3dpbmRvdzogdGF1cmk6OldlYnZpZXdXaW5kb3c8Uj4sCiAgICBfc3RhdGU6IFN0YXRlPCdfLCBOYXRpdmVDb250ZXh0TWVudVN0YXRlPiwKICAgIF9tb2RlOiBTdGF0ZTwnXywgY3JhdGU6OnByZXNlbnRhdGlvbjo6SG9zdFdpbmRvd01vZGU+LAogICAgX2l0ZW1zOiBWZWM8VmFsdWU+LAogICAgX3g6IE9wdGlvbjxmNjQ+LAogICAgX3k6IE9wdGlvbjxmNjQ+LAopIC0+IFJlc3VsdDxPcHRpb248U3RyaW5nPiwgU3RyaW5nPiB7CiAgICBPayhOb25lKQp9"
+              ).decode("utf-8"),
+          }
+
+          for rel, content in FILES.items():
+              p = os.path.join(ROOT, rel)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(content)
+              print("wrote", rel)
+
+          LIB = os.path.join(ROOT, "src-tauri/src/lib.rs")
+          s = open(LIB, encoding="utf-8").read()
+
+          OLD_MODS = "mod menu_context;\nmod native_menu;\nmod native_context_menu;\n"
+          NEW_MODS = (
+              '#[cfg(not(target_os = "ios"))]\n'
+              "mod menu_context;\n"
+              '#[cfg(not(target_os = "ios"))]\n'
+              "mod native_menu;\n"
+              '#[cfg(not(target_os = "ios"))]\n'
+              "mod native_context_menu;\n"
+              '#[cfg(target_os = "ios")]\n'
+              '#[path = "menu_context_ios.rs"]\n'
+              "mod menu_context;\n"
+              '#[cfg(target_os = "ios")]\n'
+              '#[path = "native_menu_ios.rs"]\n'
+              "mod native_menu;\n"
+              '#[cfg(target_os = "ios")]\n'
+              '#[path = "native_context_menu_ios.rs"]\n'
+              "mod native_context_menu;\n"
+          )
+
+          if OLD_MODS in s:
+              s = s.replace(OLD_MODS, NEW_MODS, 1)
+          elif "menu_context_ios.rs" not in s:
+              sys.exit("lib.rs: menu module declarations not found")
+
+          PAIRS = [
+              (
+                  "    builder.setup(move |app| {",
+                  "    let builder = builder.setup(move |app| {",
+              ),
+              (
+                  "            Ok(())\n        })\n        .on_menu_event(|app, event| {",
+                  "            Ok(())\n        });\n"
+                  '    #[cfg(not(target_os = "ios"))]\n'
+                  "    let builder = builder.on_menu_event(|app, event| {",
+              ),
+              (
+                  '            let _ = app.emit("aexus://menu", command);\n        })\n'
+                  "        .manage(open_file::OpenFileQueue::default())",
+                  '            let _ = app.emit("aexus://menu", command);\n        });\n'
+                  "    let builder = builder\n"
+                  "        .manage(open_file::OpenFileQueue::default())",
+              ),
+              (
+                  "        .manage(AppState { db: Arc::new(db) })\n}",
+                  "        .manage(AppState { db: Arc::new(db) });\n    builder\n}",
+              ),
+          ]
+
+          for old, new in PAIRS:
+              if new in s:
+                  continue
+              if s.count(old) != 1:
+                  sys.exit("lib.rs: anchor missing or not unique: " + old[:60])
+              s = s.replace(old, new, 1)
+
+          with open(LIB, "w", encoding="utf-8") as f:
+              f.write(s)
+          print("lib.rs patched for iOS menu shims")
+          PYEOF
       - name: Build PDFium framework
         script: |
           set -e
